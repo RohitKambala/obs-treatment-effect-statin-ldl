@@ -1,0 +1,316 @@
+---
+title: "Observational Treatment Effect Analysis: Statin Use and LDL Cholesterol"
+author: "Rohit Kambala"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+# 1. Introduction
+
+Statins are among the most widely prescribed medications for the prevention and management of atherosclerotic cardiovascular diseases, primarily through their ability to lower low-density lipoprotein (LDL) cholesterol. Evidence from randomized controlled trials has firmly established the efficacy of statins in reducing cardiovascular events under controlled experimental conditions. However, patients enrolled in clinical trials often differ from those treated in routine clinical practice with respect to age, comorbidities, medication adherence, and overall cardiovascular risk.
+
+As a result, there is growing interest in evaluating the real-world effectiveness of statin therapy using observational data. Such analyses complement randomized evidence by examining how treatments perform in broader, more heterogeneous populations, while also introducing methodological challenges related to non-random treatment assignment and confounding.
+
+Using nationally representative data from the National Health and Nutrition Examination Survey (NHANES) 2017–2018, this project examines the association between current statin use and LDL cholesterol levels among U.S. adults. The analysis is explicitly framed as an observational treatment-effect study, emphasizing careful study design, pre-specified confounder adjustment, and cautious interpretation of results rather than causal certainty. This approach reflects analytic strategies commonly used in pharmacoepidemiology and health outcomes research.
+
+# 2. Data Source
+
+This study uses data from the National Health and Nutrition Examination Survey (NHANES) 2017–2018 cycle. NHANES is a cross-sectional survey designed to assess the health and nutritional status of the civilian, non-institutionalized U.S. population through a combination of interviews, physical examinations, and laboratory measurements.
+
+The breadth of demographic, clinical, and laboratory variables available in NHANES makes it well suited for real-world evidence analyses, particularly for evaluating medication effectiveness in non-randomized settings.
+
+# 3. Study Design and Variables
+## 3.1 Exposure
+
+Statin use was defined using self-reported prescription medication data collected during the household interview. Participants reporting current use of at least one statin medication (e.g., atorvastatin, simvastatin, rosuvastatin) were classified as statin users. This definition captures real-world treatment exposure but does not include information on dosage, duration, or adherence.
+
+## 3.2 Outcome
+
+The primary outcome was LDL cholesterol (mg/dL), obtained from the NHANES triglycerides laboratory file. LDL cholesterol values are calculated by NHANES using standard procedures for eligible participants. LDL cholesterol was chosen because it represents the primary pharmacologic target of statin therapy and is directly interpretable in a clinical context.
+
+## 3.3 Confounders
+
+Potential confounders were selected a priori based on clinical relevance and existing literature. These variables are associated with both statin prescribing and lipid levels:
+
+- Age (years)
+
+- Sex
+
+- Race/ethnicity
+
+- Body mass index (BMI)
+
+- Diabetes status
+
+- Smoking status
+
+## 3.4 Study Population
+
+The analytic cohort included adults aged 20 years or older with available LDL cholesterol
+measurements and medication data. Pregnant participants were excluded due to physiologic alterations in lipid levels. A complete-case approach was used for the primary analysis.
+
+### Inclusion criteria:
+
+- Adults aged >= 20 years
+
+- Available LDL cholesterol measurement
+
+- Available medication data
+
+### Exclusion criteria:
+
+- Pregnant participants (lipid levels physiologically altered)
+
+- Missing covariate data (complete-case analysis)
+
+
+# 4. Data Preparation
+
+```{r setup, message=FALSE, warning=FALSE}
+# Load required packages
+# tidyverse: data manipulation and visualization
+# nhanesA: direct access to NHANES datasets
+library(tidyverse)
+library(nhanesA)
+```
+
+## 4.1 Load NHANES Files
+```{r}
+# Demographics (age, sex, race/ethnicity, pregnancy status)
+demo   <- nhanes("DEMO_J")
+
+# Prescription medication data (exposure definition)
+rx     <- nhanes("RXQ_RX_J")
+
+# Triglycerides file containing calculated LDL cholesterol
+trigly <- nhanes("TRIGLY_J")
+
+# Body measures (BMI)
+bmx    <- nhanes("BMX_J")
+
+# Diabetes questionnaire
+diq    <- nhanes("DIQ_J")
+
+# Smoking questionnaire
+smq    <- nhanes("SMQ_J")
+```
+
+## 4.2 Define Statin Use
+```{r}
+# List of statin medications to identify exposure
+statin_names <- c(
+  "ATORVASTATIN", "SIMVASTATIN", "ROSUVASTATIN",
+  "PRAVASTATIN", "LOVASTATIN", "FLUVASTATIN", "PITAVASTATIN"
+)
+
+# Create a participant-level indicator for current statin use
+statin_use <- rx %>%
+  mutate(
+    RXDDRUG = toupper(RXDDRUG),
+    statin = if_else(RXDDRUG %in% statin_names, 1, 0)
+  ) %>%
+  group_by(SEQN) %>%
+  summarise(statin_use = max(statin, na.rm = TRUE))
+
+```
+
+## 4.3 Outcome and Covariates
+```{r}
+# LDL cholesterol outcome
+ldl <- trigly %>%
+  select(SEQN, ldl = LBDLDL)
+
+# Demographic variables, including pregnancy status
+demographics <- demo %>%
+  select(SEQN, RIDAGEYR, RIAGENDR, RIDRETH3, RIDEXPRG)
+
+# Body mass index
+bmi <- bmx %>%
+  select(SEQN, BMXBMI)
+
+# Diabetes status (doctor-diagnosed)
+diabetes <- diq %>%
+  mutate(diabetes = if_else(DIQ010 == 1, 1, 0)) %>%
+  select(SEQN, diabetes)
+
+# Smoking status (ever smoked 100 cigarettes)
+smoking <- smq %>%
+  mutate(smoker = if_else(SMQ020 == 1, 1, 0)) %>%
+  select(SEQN, smoker)
+
+```
+
+## 4.4 Final Analytic Cohort
+```{r}
+# Merge all analytic components by participant identifier (SEQN)
+analytic_df <- demographics %>%
+  left_join(statin_use, by = "SEQN") %>%
+  left_join(ldl, by = "SEQN") %>%
+  left_join(bmi, by = "SEQN") %>%
+  left_join(diabetes, by = "SEQN") %>%
+  left_join(smoking, by = "SEQN")
+
+# Apply inclusion and exclusion criteria
+final_df <- analytic_df %>%
+  filter(
+    RIDAGEYR >= 20,
+    !is.na(ldl),
+    !(RIAGENDR == 2 & RIDEXPRG == 1)
+  ) %>%
+  mutate(statin_use = replace_na(statin_use, 0)) %>%
+  drop_na(
+    RIDAGEYR, RIAGENDR, RIDRETH3,
+    BMXBMI, diabetes, smoker
+  )
+
+```
+
+# 5. Descriptive Analysis
+```{r}
+# Summarize baseline characteristics by statin use
+final_df %>%
+  mutate(statin_group = if_else(statin_use == 1, "Statin user", "Non-user")) %>%
+  group_by(statin_group) %>%
+  summarise(
+    n = n(),
+    mean_age = mean(RIDAGEYR),
+    mean_ldl = mean(ldl),
+    mean_bmi = mean(BMXBMI),
+    diabetes_pct = mean(diabetes) * 100,
+    smoker_pct = mean(smoker) * 100
+  )
+
+```
+
+# 6. Regression Analysis
+
+## 6.1 Unadjusted Model
+```{r}
+# Unadjusted association between statin use and LDL cholesterol
+model_unadj <- lm(ldl ~ statin_use, data = final_df)
+summary(model_unadj)
+
+```
+**Interpretation:**
+
+In the unadjusted linear regression model, statin use was associated with a substantially lower mean LDL cholesterol level compared with non-use. However, the model explained only a modest proportion of the total variability in LDL cholesterol (R² = 0.095), indicating that statin use alone accounts for approximately 9.5% of LDL variation. This limited explanatory power reflects the multifactorial nature of lipid levels. Because this estimate does not account for differences in baseline characteristics between statin users and non-users, it likely reflects confounding by indication and should not be interpreted as a causal treatment effect.
+
+## 6.2 Adjusted Model
+```{r}
+# Multivariable model adjusting for pre-specified confounders
+model_adj <- lm(
+  ldl ~ statin_use +
+    RIDAGEYR +
+    RIAGENDR +
+    RIDRETH3 +
+    BMXBMI +
+    diabetes +
+    smoker,
+  data = final_df
+)
+
+summary(model_adj)
+
+```
+**Interpretation:**
+
+After adjustment for age, sex, race/ethnicity, body mass index, diabetes status, and smoking status, statin use remained strongly associated with lower LDL cholesterol levels. The adjusted model demonstrated improved explanatory power compared with the unadjusted model (adjusted R² ~ 0.12), reflecting the contribution of key covariates to explaining variability in LDL cholesterol. The adjusted coefficient for statin use represents the estimated difference in mean LDL cholesterol between statin users and non-users, conditional on measured confounders. Although more informative than the crude association, this estimate should still be interpreted cautiously given the observational study design and the potential for residual confounding.
+
+# 6.3. Standardized Coefficients
+
+To facilitate comparison of effect sizes across predictors measured on different scales, continuous covariates were standardized prior to modeling.
+
+```{r}
+final_df_std <- final_df %>%
+mutate(
+age_z = scale(RIDAGEYR)[,1],
+bmi_z = scale(BMXBMI)[,1]
+)
+
+
+model_adj_std <- lm(
+ldl ~ statin_use + age_z + RIAGENDR + RIDRETH3 + bmi_z + diabetes + smoker,
+data = final_df_std
+)
+summary(model_adj_std)
+```
+**Interpretation:**
+
+In the standardized model, statin use exhibited one of the largest associations with LDL cholesterol relative to other predictors, consistent with its pharmacologic role. Age and BMI also demonstrated meaningful standardized associations, whereas demographic variables contributed more modestly. Standardization was used to aid interpretation and does not alter the substantive conclusions of the primary analysis.
+
+# 6.4. Effect Modification by Age
+```{r}
+# Evaluate whether the statin-LDL association differs by age group
+final_df <- final_df %>%
+  mutate(age_group = if_else(RIDAGEYR < 60, "<60", ">=60"))
+
+model_interaction <- lm(
+  ldl ~ statin_use * age_group +
+    RIAGENDR +
+    RIDRETH3 +
+    BMXBMI +
+    diabetes +
+    smoker,
+  data = final_df
+)
+
+summary(model_interaction)
+
+```
+**Interpretation:**
+
+The interaction analysis suggests that the association between statin use and LDL cholesterol differs by age group. Model fit statistics showed only a modest change in explained variability relative to the primary adjusted model (adjusted R² ~ 0.12), consistent with age acting as an effect modifier rather than a primary determinant of LDL levels. The interaction term quantifies how the statin-associated reduction in LDL cholesterol differs between older and younger adults. While statistically significant, these subgroup-specific estimates should be interpreted cautiously, as interaction analyses in observational data are sensitive to residual confounding and reduced precision within strata.
+
+# 6.5. Sensitivity Analysis
+```{r}
+# Assess robustness by excluding extreme LDL values
+sens_df <- final_df %>%
+  filter(ldl < 250)
+
+model_sens <- lm(
+  ldl ~ statin_use +
+    RIDAGEYR +
+    RIAGENDR +
+    RIDRETH3 +
+    BMXBMI +
+    diabetes +
+    smoker,
+  data = sens_df
+)
+
+summary(model_sens)
+
+```
+**Interpretation:**
+
+Results from the sensitivity analysis were consistent with those of the primary adjusted model. The estimated association between statin use and LDL cholesterol remained similar in magnitude and direction, and the adjusted R² remained essentially unchanged (adjusted R² ~ 0.12). This stability indicates that the observed association is not driven by extreme LDL values or influential observations, supporting the robustness of the primary findings.
+
+# 6.5. Key Results Summary
+
+Across all analyses, current statin use was consistently associated with lower LDL cholesterol levels among U.S. adults. Adjustment for demographic and clinical confounders increased model explanatory power relative to unadjusted analyses and yielded effect estimates consistent with known pharmacologic effects of statins. Effect modification and sensitivity analyses further supported the stability of the findings, underscoring the importance of confounding control and robustness checks in observational treatment-effect studies.
+
+# 7. Limitations
+
+Several limitations should be considered when interpreting the findings of this observational treatment-effect analysis.
+
+- The cross-sectional design of NHANES limits the ability to establish temporal ordering between statin use and LDL cholesterol levels. As a result, causal interpretations should be made cautiously, and the estimated associations should be viewed as conditional relationships rather than definitive causal effects.
+
+- This analysis relies on self-reported medication use to define statin exposure. Information on medication dose, duration of therapy, and adherence was not available, which may lead to exposure misclassification. Such misclassification is likely to bias estimates toward the null but cannot be ruled out as a source of uncertainty.
+
+- Residual confounding remains a concern despite adjustment for key demographic and clinical variables. Statin prescribing is strongly influenced by cardiovascular risk profiles and clinical judgment, and some relevant factors—such as baseline cardiovascular disease severity, diet, physical activity, and healthcare access—were not fully captured in the available data. This limitation reflects the inherent challenges of real-world evidence analyses using observational survey data.
+
+- LDL cholesterol values in NHANES are calculated rather than directly measured, and eligibility for LDL calculation depends on laboratory criteria. While this approach is standard in large-scale surveys, it introduces additional assumptions that may contribute to measurement error.
+
+# 8. Implications
+
+Despite these limitations, this project demonstrates the practical application of observational data to evaluate real-world treatment effects in a nationally representative population. The analytic framework mirrors approaches commonly used in pharmacoepidemiology and health outcomes research, including explicit exposure–outcome framing, pre-specified confounder adjustment, and sensitivity analyses.
+
+From a public health and pharmaceutical research perspective, the findings highlight how real-world effectiveness of widely used medications can be assessed outside of randomized trial settings. Such analyses are increasingly important for post-marketing surveillance, comparative effectiveness research, and health technology assessment, where randomized evidence may be limited or unavailable.
+
+Methodologically, this project illustrates the importance of distinguishing between unadjusted associations and adjusted estimates, emphasizing how confounding by indication can substantially influence observed treatment effects. The inclusion of effect modification analyses further demonstrates how treatment effects may vary across population subgroups, an insight that is critical for informing clinical and policy decision-making.
+
+# 9. Conclusion
+
+In this observational analysis of nationally representative U.S. adults, current statin use was consistently associated with lower LDL cholesterol levels after adjustment for key demographic and clinical confounders. The association persisted across multiple analytic specifications, including models incorporating effect modification by age and sensitivity analyses excluding extreme LDL values, supporting the robustness of the findings.
+
+While the cross-sectional and non-randomized nature of the data precludes causal inference, the observed associations are directionally consistent with established pharmacologic effects of statins. These results underscore the value of observational health survey data for assessing real-world treatment effectiveness and highlight the importance of careful confounding control and robustness checks when estimating treatment effects outside randomized trial settings.
